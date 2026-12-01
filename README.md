@@ -27,6 +27,10 @@ packages.
 - [Development](docs/development.md): build packages, run checks, and open pull requests
 - [Documentation index](docs/README.md): everything else
 
+## Support
+
+Report mod bugs and request features in [GitHub issues](https://github.com/ReRevvedRecomp/rerevved-mods/issues/new/choose), and ask for help on [Discord](https://discord.gg/j6VttvdnMD).
+
 ## License
 
 <a href="LICENSE"><img src="https://upload.wikimedia.org/wikipedia/commons/9/93/GPLv3_Logo.svg" width="88" alt="GPLv3 License"></a>
