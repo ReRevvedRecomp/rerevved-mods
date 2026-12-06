@@ -47,8 +47,7 @@ Every selected package produces both:
   [content sources](making-mods.md#content-sources).
 - `out/pkg/mods/<id>.zip`, rooted at `mods/<id>/` for installation.
 
-`--package` is accepted but unnecessary for Lua mods: archives are always
-written. Assembly recreates each selected generated `out/mods/<id>/` folder.
+Assembly recreates each selected generated `out/mods/<id>/` folder.
 Keep edits in `mods/<id>/`, not the generated tree. The
 [authoring guide](making-mods.md#source-and-runtime-files) defines the contents;
 the title's [mods guide](https://github.com/ReRevvedRecomp/rerevved/blob/main/docs/mods.md#install-or-customize-a-package)
@@ -94,8 +93,8 @@ installation. A passing package test does not prove gameplay behavior.
 The [title lock](../rerevved-api.lock.json) and
 [SDK lock](../rexglue-sdk.lock.json) record the target title/SDK revisions.
 They are compatibility records, not package build dependencies. The verifier
-checks their declared repositories, commit syntax, SDK version suffix, and
-expected title ABI fields; it does not fetch or run either dependency.
+checks their declared repositories, commit syntax, and SDK version suffix; it
+does not fetch or run either dependency.
 
 To also require a local title checkout's HEAD to match the title lock:
 

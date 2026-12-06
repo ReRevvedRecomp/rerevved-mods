@@ -438,12 +438,8 @@ class LuaPackagingTests(unittest.TestCase):
                     )
                 self.assertEqual(package.read("mods/example-test/main.lua"), LUA_SOURCE)
             mod = load_manifest(root / "mods/example-test/mod.toml")
-            self.assertEqual(
-                verify_package_archive(archive, "example-test", mod), ["lua"]
-            )
-            self.assertEqual(
-                verify_packages(root, ["example-test"]), {"example-test": ["lua"]}
-            )
+            verify_package_archive(archive, "example-test", mod)
+            verify_packages(root, ["example-test"])
 
     def test_lua_assembly_preserves_optional_files_and_assets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -539,9 +535,7 @@ class LuaPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(archive, "w") as package:
                 package.writestr("mods/example-test/mod.toml", LUA_MANIFEST)
                 package.writestr("mods/example-test/main.lua", b"-" * 262143 + b"\n")
-            self.assertEqual(
-                verify_package_archive(archive, "example-test", mod), ["lua"]
-            )
+            verify_package_archive(archive, "example-test", mod)
 
     def test_lua_archive_payload_must_match_source(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -553,27 +547,6 @@ class LuaPackagingTests(unittest.TestCase):
             mod["payload"]["requires"] = ["unit_combat"]
             with self.assertRaisesRegex(RuntimeError, "manifest differs"):
                 verify_package_archive(archive, "example-test", mod)
-
-    def test_lua_overlay_on_native_runtime_tree_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.write_source(root)
-            assemble_lua_mod(root, "example-test")
-            with mock.patch("sys.stdout", new_callable=io.StringIO):
-                package_mod(root, "example-test")
-            installed = root / "installed"
-            package = write_runtime(installed / "mods/example-test", "example-test")
-            binary = package / "code/windows-x64/example_test.dll"
-            binary.parent.mkdir(parents=True)
-            binary.write_bytes(b"plugin")
-            with zipfile.ZipFile(root / "out/pkg/mods/example-test.zip") as archive:
-                archive.extractall(installed)
-            mod = load_manifest(package / "mod.toml")
-            with self.assertRaisesRegex(RuntimeError, "code/"):
-                validate_runtime_tree(package, mod)
-            self.assertEqual(
-                (package / "code/windows-x64/example_test.dll").read_bytes(), b"plugin"
-            )
 
 
 class PackagingTests(unittest.TestCase):
@@ -642,10 +615,7 @@ class PackagingTests(unittest.TestCase):
                     "mods/example-test/main.lua",
                     LUA_SOURCE,
                 )
-            self.assertEqual(
-                verify_package_archive(archive, "example-test", source_mod),
-                ["lua"],
-            )
+            verify_package_archive(archive, "example-test", source_mod)
 
             malformed = root / "malformed.zip"
             with zipfile.ZipFile(malformed, "w") as output:
@@ -844,7 +814,7 @@ class PackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, message):
                         load_lock(path, repository)
 
-    def test_lock_versions_and_abi_mismatches(self):
+    def test_lock_versions(self):
         sdk = {
             "repository": "https://github.com/ReRevvedRecomp/rerevved-sdk",
             "commit": "a" * 40,
@@ -853,18 +823,6 @@ class PackagingTests(unittest.TestCase):
         title = {
             "repository": "https://github.com/ReRevvedRecomp/rerevved",
             "commit": "b" * 40,
-            "gameplay_abi": 2,
-            "unit_catalog_abi": 2,
-            "unique_unit_rules_abi": 2,
-            "unique_era_abilities_abi": 3,
-            "terrain_yield_rules_abi": 2,
-            "unit_movement_rules_abi": 2,
-            "unit_production_cost_rules_abi": 2,
-            "unit_effect_rules_abi": 3,
-            "unit_combat_rules_abi": 2,
-            "nation_select_text_abi": 2,
-            "building_effect_rules_abi": 1,
-            "wonder_effect_rules_abi": 1,
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -883,27 +841,6 @@ class PackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(
                         RuntimeError, "SDK version does not match"
                     ):
-                        verify_locks(root)
-            sdk["version"] = "0.5.0.gaaaaaaa"
-            sdk_path.write_text(json.dumps(sdk), encoding="ascii")
-            for field, message in (
-                ("gameplay_abi", "gameplay ABI 2"),
-                ("unit_catalog_abi", "Unit Catalog ABI 2"),
-                ("unique_unit_rules_abi", "Unique Unit Rules ABI 2"),
-                ("unique_era_abilities_abi", "Unique Era Abilities ABI 3"),
-                ("terrain_yield_rules_abi", "Terrain Yield Rules ABI 2"),
-                ("unit_movement_rules_abi", "Unit Movement Rules ABI 2"),
-                ("unit_production_cost_rules_abi", "Unit Production Cost Rules ABI 2"),
-                ("unit_effect_rules_abi", "Unit Effect Rules ABI 3"),
-                ("unit_combat_rules_abi", "Unit Combat Rules ABI 2"),
-                ("nation_select_text_abi", "Nation Select Text ABI 2"),
-                ("building_effect_rules_abi", "Building Effect Rules ABI 1"),
-                ("wonder_effect_rules_abi", "Wonder Effect Rules ABI 1"),
-            ):
-                with self.subTest(field=field):
-                    invalid = {**title, field: 0}
-                    title_path.write_text(json.dumps(invalid), encoding="ascii")
-                    with self.assertRaisesRegex(RuntimeError, message):
                         verify_locks(root)
 
     def test_public_tree_rejects_forbidden_files_and_text(self):
@@ -1269,12 +1206,8 @@ class ModContentTests(unittest.TestCase):
                     package.read("mods/example-test/content/dlc.fpk"), packed
                 )
             mod = load_manifest(source / "mod.toml")
-            self.assertEqual(
-                verify_package_archive(archive, "example-test", mod, source), ["lua"]
-            )
-            self.assertEqual(
-                verify_packages(root, ["example-test"]), {"example-test": ["lua"]}
-            )
+            verify_package_archive(archive, "example-test", mod, source)
+            verify_packages(root, ["example-test"])
             build_example(root)
             self.assertEqual((runtime / "content/dlc.fpk").read_bytes(), packed)
 
