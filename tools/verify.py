@@ -11,7 +11,9 @@ import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 
+import mod_content
 from build_mods import (
+    CONTENT_ARCHIVE,
     LUA_SOURCE_LIMIT,
     _validate_lua_relative,
     discover_mods,
@@ -199,7 +201,11 @@ def _zip_entry_path(archive, name):
     return path
 
 
-def verify_package_archive(archive, package_id, source_mod):
+def verify_package_archive(archive, package_id, source_mod, source_dir=None):
+    """Check a package; source_dir is the mod source holding content/."""
+    content_dir = None if source_dir is None else source_dir / "content"
+    if content_dir is not None and not content_dir.is_dir():
+        content_dir = None
     with zipfile.ZipFile(archive) as package:
         entries = package.infolist()
         seen = set()
@@ -245,7 +251,22 @@ def verify_package_archive(archive, package_id, source_mod):
         if entry not in seen:
             raise RuntimeError(f"package has no Lua entry: {entry}")
         with package.open(entry) as script:
-            validate_lua_source(script.read(LUA_SOURCE_LIMIT + 1), entry)
+            script_data = script.read(LUA_SOURCE_LIMIT + 1)
+        validate_lua_source(script_data, entry)
+        packaged_archive = (root / CONTENT_ARCHIVE).as_posix()
+        if packaged_archive in seen or content_dir is not None:
+            mod_content.check_package_id(package_id)
+        if packaged_archive in seen and content_dir is None:
+            raise RuntimeError(
+                f"{archive.name}: {packaged_archive} without content sources"
+            )
+        if content_dir is not None:
+            if packaged_archive not in seen:
+                raise RuntimeError(f"{archive.name}: missing {packaged_archive}")
+            mod_content.check_archive(
+                package.read(packaged_archive), content_dir, packaged_archive
+            )
+            mod_content.check_icon_keys(content_dir, script_data, entry)
         return ["lua"]
 
 
@@ -256,7 +277,9 @@ def verify_packages(root, mods):
         if not archive.is_file():
             raise RuntimeError(f"missing package: {archive}")
         source_mod = load_manifest(root / "mods" / name / "mod.toml", name)
-        inventory[name] = verify_package_archive(archive, name, source_mod)
+        inventory[name] = verify_package_archive(
+            archive, name, source_mod, root / "mods" / name
+        )
     return inventory
 
 

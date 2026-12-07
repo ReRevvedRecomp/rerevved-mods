@@ -1,6 +1,6 @@
 # First-party package catalog
 
-Every title release includes the nine packages below, disabled by default.
+Every title release includes the eleven packages below, disabled by default.
 The title's [mods guide](https://github.com/ReRevvedRecomp/rerevved/blob/main/docs/mods.md) covers enabling them. Each
 package has a manifest and a single Lua declaration under `mods/<id>/`.
 
@@ -10,12 +10,14 @@ package has a manifest and a single Lua declaration under `mods/<id>/`.
 |---|---|---|
 | Cataphracts Defense | `cataphracts-defense` | Roman Cataphracts gain +1 base Defense. |
 | Chinese Library Gold | `chinese-library-gold` | Chinese-owned Libraries add +1 to final city Gold, preserving native Science. |
+| Coastal Assault | `coastal-assault` | Ships other than Galleys attack enemy cities. |
 | Founding Militia | `founding-militia` | Each newly founded human or AI city gets an extra Militia with Loyalty. |
 | Hills Production | `hills-production` | Hills gain +1 base Production for every player. Requires ReRevved 0.5.0 or newer. |
 | Hoplite Loyalty | `hoplite-loyalty` | Newly created Greek Hoplites receive Loyalty; the cost rule uses -30 percentage points. |
 | Jaguar Woodsman | `jaguar-woodsman` | Aztec Jaguar Warriors gain 50 percentage points of Attack and Defense when the defender's battle tile is Forest. |
 | Keshik Movement | `keshik-movement` | Mongolian Keshiks gain +1 ordinary effective Movement. |
 | Mongol Horseback | `mongol-horseback` | The Mongolian Ancient ability becomes Knowledge of Horseback Riding. |
+| Naval and Air Upgrades | `naval-air-upgrades` | Ships, Bombers and Fighters earn Veteran rank; each class gains six Elite upgrades. |
 | Stonehenge Religion | `stonehenge-religion` | Newly completing Stonehenge grants Religion if the owner does not already have it, without replacing native Culture. |
 
 ## Editable values
@@ -33,6 +35,7 @@ Edit the local values in `mods/<id>/main.lua`, not generated output, then
 | Jaguar Woodsman | `forest_bonus = 50` | Both combat deltas and Nation Select text use this value. |
 | Keshik Movement | `movement_bonus = 1` | Nation Select text uses the same value. |
 | Mongol Horseback | `era_technology_ability` with `technology = 'horseback_riding'` | Keep the ability selector and its text consistent. |
+| Naval and Air Upgrades | `percent_bonus = 50`, `movement_thirds = 3`, `support_bonus = 100` | Upgrade names, monikers and descriptions are authored in the `upgrade` calls; percent descriptions use `percent_bonus`, the others are separate text. |
 | Stonehenge Religion | `wonder_completion_technology` with `wonder = 'stonehenge'`, `technology = 'religion'` | No Nation Select text rule. |
 | Founding Militia | `city_founding_unit` with `unit = 'militia'`, `upgrades = {'loyalty'}` | No Nation Select text rule. |
 
@@ -55,6 +58,22 @@ Do not treat every syntactically valid number as a supported gameplay value.
   special movement paths, movement budgets, command costs, AI, or presentation.
 - Mongol Horseback's granted technology remains ordinary saved state after
   the package is disabled. Test the starting grant in a fresh game.
+- Coastal Assault publishes one `naval_city_attack` rule. The title keeps
+  the Galley out of it.
+- Naval and Air Upgrades publishes one `naval_air_rank`
+  rule and twelve `naval_air_upgrade` rules, six per class. A ship reaches a
+  city only with Coastal Assault enabled, so the Coastal Raider upgrade has
+  an effect only then. The upgrades apply
+  only while the rank rule is published, which this package always does.
+  Movement counts thirds of a tile, so `movement_thirds = 3` is one tile, the
+  same as the native March upgrade. `support_bonus = 100` is added to a base of
+  100 percent, doubling naval support. Elite upgrades chosen in a save remain
+  held by the unit but have no effect while the package is disabled.
+  The package ships its own upgrade icons: `icon` names a package key, and
+  the key `nau_<class>_<name>` is drawn by
+  `content/upgrade_nau_<class>_<name>.png`, packed as
+  `upgrade_nau_<class>_<name>.dds`. See
+  [Content sources](making-mods.md#content-sources).
 - Stonehenge does not grant Religion on load, activation, or city capture.
   Already acquired Religion is not removed when the package is disabled.
 - Chinese Library Gold applies to existing Libraries as well as new ones.

@@ -1,0 +1,15 @@
+manifest_version = 2
+
+[mod]
+id = "naval-air-upgrades"
+name = "Naval and Air Upgrades"
+version = "1.0"
+author = "Aeshur"
+description = "Ships and aircraft earn rank and each chooses from six Elite upgrades."
+
+[payload]
+kind = "lua"
+entry = "main.lua"
+api = "rerevved.rules"
+api_version = 1
+requires = ["naval_air_rank", "naval_air_upgrade"]
