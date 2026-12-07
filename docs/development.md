@@ -42,8 +42,9 @@ python tools/build_mods.py --mod founding-militia --mod chinese-library-gold
 
 Every selected package produces both:
 
-- `out/mods/<id>/`, the runtime tree containing the manifest, Lua entry, and
-  allowed optional files.
+- `out/mods/<id>/`, the runtime tree containing the manifest, Lua entry,
+  allowed optional files, and `content/dlc.fpk` when the mod has
+  [content sources](making-mods.md#content-sources).
 - `out/pkg/mods/<id>.zip`, rooted at `mods/<id>/` for installation.
 
 `--package` is accepted but unnecessary for Lua mods: archives are always

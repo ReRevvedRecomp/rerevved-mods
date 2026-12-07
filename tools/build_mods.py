@@ -10,6 +10,8 @@ import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+import mod_content
+
 PACKAGE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 PACKAGE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+$")
@@ -24,6 +26,9 @@ MANIFEST_KEYS = {
 }
 OPTIONAL_PACKAGE_FILES = {"icon.png", "README.md"}
 ASSET_DIRECTORY = "assets"
+CONTENT_ARCHIVE = (
+    PurePosixPath(mod_content.CONTENT_DIRECTORY) / mod_content.ARCHIVE_NAME
+)
 LUA_PAYLOAD_KEYS = {"kind", "entry", "api", "api_version", "requires"}
 LUA_SOURCE_LIMIT = 256 * 1024
 NATIVE_SOURCE_SUFFIXES = {
@@ -367,13 +372,18 @@ def assemble_lua_mod(root, package_id):
         raise RuntimeError(f"reparse point in Lua package: {linked}")
     mod = load_manifest(source_dir / "mod.toml", package_id)
     files = validate_runtime_tree(source_dir, mod)
+    content_dir = source_dir / mod_content.CONTENT_DIRECTORY
     destination = root / "out" / "mods" / package_id
     _remove_generated_directory(destination, root / "out" / "mods", base=root)
     for relative, source in files:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    validate_runtime_tree(destination, mod)
+    if content_dir.is_dir():
+        archive = destination / CONTENT_ARCHIVE
+        archive.parent.mkdir()
+        archive.write_bytes(mod_content.build_archive(content_dir))
+    validate_runtime_tree(destination, mod, source_dir=source_dir)
 
 
 def _validate_runtime_relative(path):
@@ -389,10 +399,18 @@ def _validate_runtime_relative(path):
         raise RuntimeError(f"source or unsupported file in runtime package: {path}")
     if len(parts) >= 2 and parts[0] == ASSET_DIRECTORY:
         return None
+    if path == CONTENT_ARCHIVE:
+        return None
     raise RuntimeError(f"unsupported runtime package path: {path}")
 
 
-def validate_runtime_tree(mod_dir, mod):
+def validate_runtime_tree(mod_dir, mod, source_dir=None):
+    """Validate a source tree, or a packaged tree when source_dir is given.
+
+    A source tree may hold content/*.png; a packaged tree may hold only
+    content/dlc.fpk, which must equal the archive built from source_dir.
+    """
+    packaged = source_dir is not None
     if not mod_dir.is_dir() or mod_dir.is_symlink():
         raise RuntimeError(f"runtime package directory is missing: {mod_dir}")
     files = []
@@ -405,6 +423,10 @@ def validate_runtime_tree(mod_dir, mod):
         relative = PurePosixPath(path.relative_to(mod_dir).as_posix())
         if path.is_symlink():
             raise RuntimeError(f"symlink in runtime package: {relative}")
+        if relative.parts[0] == mod_content.CONTENT_DIRECTORY and not (
+            packaged and path.is_file()
+        ):
+            continue
         if path.is_dir():
             if "code" in relative.parts or relative.parts[0] != ASSET_DIRECTORY:
                 raise RuntimeError(
@@ -419,8 +441,34 @@ def validate_runtime_tree(mod_dir, mod):
         files.append((relative, path))
     if not any(relative == PurePosixPath("mod.toml") for relative, _ in files):
         raise RuntimeError(f"runtime package has no mod.toml: {mod_dir}")
-    _read_lua_source(mod_dir / mod["payload"]["entry"])
+    entry = mod_dir / mod["payload"]["entry"]
+    _read_lua_source(entry)
+    _validate_content(mod_dir, entry, files, source_dir, mod["id"])
     return files
+
+
+def _validate_content(mod_dir, entry, files, source_dir, package_id):
+    """Check content/ sources, or the packaged archive built from them."""
+    content_dir = mod_dir / mod_content.CONTENT_DIRECTORY
+    if source_dir is None:
+        if content_dir.is_dir():
+            mod_content.check_package_id(package_id)
+            mod_content.build_archive(content_dir)
+            mod_content.check_icon_keys(content_dir, entry.read_bytes(), entry.name)
+        elif content_dir.exists():
+            raise RuntimeError(f"content must be a directory: {content_dir}")
+        return
+    source_content = source_dir / mod_content.CONTENT_DIRECTORY
+    has_archive = any(relative == CONTENT_ARCHIVE for relative, _ in files)
+    if has_archive or source_content.is_dir():
+        mod_content.check_package_id(package_id)
+    if has_archive and not source_content.is_dir():
+        raise RuntimeError(f"content archive without content sources: {mod_dir}")
+    if source_content.is_dir():
+        if not has_archive:
+            raise RuntimeError(f"package has no {CONTENT_ARCHIVE}: {mod_dir}")
+        archive = mod_dir / CONTENT_ARCHIVE
+        mod_content.check_archive(archive.read_bytes(), source_content, archive)
 
 
 def package_mod(root, package_id):
@@ -428,7 +476,7 @@ def package_mod(root, package_id):
     package_dir.mkdir(parents=True, exist_ok=True)
     mod_dir = root / "out" / "mods" / package_id
     mod = load_manifest(mod_dir / "mod.toml", package_id)
-    files = validate_runtime_tree(mod_dir, mod)
+    files = validate_runtime_tree(mod_dir, mod, source_dir=root / "mods" / package_id)
     archive = package_dir / f"{package_id}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
         for relative, path in files:

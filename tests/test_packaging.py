@@ -4,13 +4,16 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import stat
+import struct
 import sys
 import tempfile
 import tomllib
 import unittest
 import warnings
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
@@ -31,6 +34,7 @@ from build_mods import (
 from build_mods import (
     main as build_main,
 )
+from mod_content import build_fpk, decode_png, encode_dds, parse_fpk
 from verify import (
     _zip_entry_path,
     load_lock,
@@ -68,6 +72,8 @@ LUA_PACKAGES = {
     "mongol-horseback": ["era_technology_ability", "nation_select_text"],
     "stonehenge-religion": ["wonder_completion_technology"],
     "chinese-library-gold": ["building_yield"],
+    "coastal-assault": ["naval_city_attack"],
+    "naval-air-upgrades": ["naval_air_rank", "naval_air_upgrade"],
 }
 
 
@@ -90,12 +96,14 @@ class LuaPackagingTests(unittest.TestCase):
             [
                 "cataphracts-defense",
                 "chinese-library-gold",
+                "coastal-assault",
                 "founding-militia",
                 "hills-production",
                 "hoplite-loyalty",
                 "jaguar-woodsman",
                 "keshik-movement",
                 "mongol-horseback",
+                "naval-air-upgrades",
                 "stonehenge-religion",
             ],
         )
@@ -970,6 +978,479 @@ class PackagingTests(unittest.TestCase):
             self.assertTrue(package.is_dir())
             self.assertEqual(list(package.iterdir()), [])
             self.assertEqual(sibling.read_bytes(), b"keep")
+
+
+ICON_LUA = b"return { icons = { 'nau_test_icon', \"nau_other\" } }\n"
+
+
+def png_bytes(
+    width,
+    height,
+    rgba,
+    filters=(0,),
+    *,
+    color=6,
+    depth=8,
+    interlace=0,
+    bad_crc=False,
+):
+    """Encode a PNG, applying filter filters[row % len(filters)] to each row."""
+    stride = width * 4
+    raw = bytearray()
+    for row in range(height):
+        method = filters[row % len(filters)]
+        line = rgba[row * stride : (row + 1) * stride]
+        above = rgba[(row - 1) * stride : row * stride] if row else bytes(stride)
+        raw.append(method)
+        for index, value in enumerate(line):
+            left = line[index - 4] if index >= 4 else 0
+            up = above[index]
+            corner = above[index - 4] if index >= 4 else 0
+            if method == 0:
+                predictor = 0
+            elif method == 1:
+                predictor = left
+            elif method == 2:
+                predictor = up
+            elif method == 3:
+                predictor = (left + up) // 2
+            else:
+                estimate = left + up - corner
+                near = min(
+                    (abs(estimate - left), 0, left),
+                    (abs(estimate - up), 1, up),
+                    (abs(estimate - corner), 2, corner),
+                )
+                predictor = near[2]
+            raw.append((value - predictor) % 256)
+
+    def chunk(kind, body):
+        crc = zlib.crc32(kind + body) ^ (1 if bad_crc else 0)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(
+            b"IHDR",
+            struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlace),
+        )
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def solid_png(width=128, height=128, **options):
+    return png_bytes(
+        width, height, bytes([10, 20, 30, 255]) * width * height, **options
+    )
+
+
+def write_content_source(root, files, lua=ICON_LUA, package_id="example-test"):
+    """Write a source mod whose content/ holds the given files."""
+    source = write_runtime(root / "mods" / package_id, package_id, source=lua)
+    content = source / "content"
+    content.mkdir()
+    for name, data in files.items():
+        path = content / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return source
+
+
+def build_example(root, package_id="example-test"):
+    with mock.patch("sys.stdout", new_callable=io.StringIO):
+        assemble_lua_mod(root, package_id)
+        package_mod(root, package_id)
+    return root / "out/mods" / package_id, root / f"out/pkg/mods/{package_id}.zip"
+
+
+class ModContentTests(unittest.TestCase):
+    def test_png_decodes_every_filter_type(self):
+        pixels = bytes((index * 37 + 11) % 256 for index in range(4 * 4 * 4))
+        for filters in ((0,), (1,), (2,), (3,), (4,), (0, 1, 2, 3, 4)):
+            with self.subTest(filters=filters):
+                data = png_bytes(4, 4, pixels, filters)
+                self.assertEqual(decode_png(data, "tiny.png"), (4, 4, pixels))
+
+    def test_png_rejects_unsupported_encodings(self):
+        pixels = bytes(4 * 4 * 4)
+        valid = png_bytes(4, 4, pixels)
+        for message, data in (
+            ("not a PNG", b"GIF89a" + valid[6:]),
+            ("8-bit RGBA", png_bytes(4, 4, pixels, color=2)),
+            ("8-bit RGBA", png_bytes(4, 4, pixels, depth=16)),
+            ("interlaced", png_bytes(4, 4, pixels, interlace=1)),
+            ("checksum", png_bytes(4, 4, pixels, bad_crc=True)),
+            ("trailing", valid + b"x"),
+            ("truncated", valid[:-6]),
+        ):
+            with self.subTest(message=message, size=len(data)):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    decode_png(data, "tiny.png")
+
+    def test_png_size_rules_follow_the_file_name(self):
+        for name, width, height, message in (
+            ("upgrade_x.png", 64, 64, "128 x 128"),
+            ("upgrade_x.png", 128, 256, "128 x 128"),
+            ("badge.png", 100, 100, "powers of two"),
+            ("badge.png", 2048, 1, "powers of two"),
+        ):
+            with self.subTest(name=name, size=(width, height)):
+                data = png_bytes(width, height, bytes(width * height * 4))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    decode_png(data, name)
+        for name, width, height in (
+            ("upgrade_x.png", 128, 128),
+            ("badge.png", 1024, 2),
+        ):
+            with self.subTest(name=name, accepted=(width, height)):
+                data = png_bytes(width, height, bytes(width * height * 4))
+                self.assertEqual(decode_png(data, name)[:2], (width, height))
+
+    def test_dds_header_is_pinned(self):
+        rgba = bytes([1, 2, 3, 4]) + bytes(128 * 128 * 4 - 4)
+        dds = encode_dds(128, 128, rgba)
+        self.assertEqual(len(dds), 65664)
+        self.assertEqual(dds[:4], b"DDS ")
+        self.assertEqual(
+            struct.unpack("<31I", dds[4:128]),
+            (
+                124, 0x00081007, 128, 128, 65536, 0, 0,
+                *([0] * 11),
+                32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
+                0x1000, 0, 0, 0, 0,
+            ),
+        )  # fmt: skip
+        self.assertEqual(dds[128:132], bytes([3, 2, 1, 4]))
+        self.assertEqual(dds[132:], bytes(65536 - 4))
+        wide = struct.unpack("<31I", encode_dds(256, 64, bytes(256 * 64 * 4))[4:128])
+        self.assertEqual(wide[1:5], (0x00081007, 64, 256, 65536))
+
+    def test_fpk_bytes_are_pinned(self):
+        expected = (
+            b"\x06\0\0\0FPK_\0\0\x02\0\0\0"
+            + b"\x05\0\0\0a.dds\0\0\0" + bytes(8) + b"\x03\0\0\0\x46\0\0\0"
+            + b"\x06\0\0\0bc.dds\0\0" + bytes(8) + b"\x05\0\0\0\x49\0\0\0"
+            + b"xyz12345"
+        )  # fmt: skip
+        entries = [("a.dds", b"xyz"), ("bc.dds", b"12345")]
+        self.assertEqual(build_fpk(entries), expected)
+        self.assertEqual(parse_fpk(expected), entries)
+
+    def test_fpk_rejects_invalid_entries_and_layouts(self):
+        for message, entries in (
+            ("empty", []),
+            ("invalid archive entry name", [("dir/a.dds", b"x")]),
+            ("invalid archive entry name", [("dir\\a.dds", b"x")]),
+            ("invalid archive entry name", [("a b.dds", b"x")]),
+            ("invalid archive entry name", [("", b"x")]),
+            ("reserved", [("DLCScenarioData12.xml", b"x")]),
+            ("duplicate", [("A.dds", b"x"), ("a.DDS", b"y")]),
+        ):
+            with self.subTest(message=message, entries=entries):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    build_fpk(entries)
+        valid = build_fpk([("a.dds", b"xyz")])
+        for message, data in (
+            ("trailing", valid + b"x"),
+            ("truncated", valid[:-1]),
+            ("not an FPK", b"\x05" + valid[1:]),
+            ("not an FPK", valid[:4] + b"FPK!" + valid[8:]),
+            ("not an FPK", valid[:8] + b"\1" + valid[9:]),
+            ("padding", valid[:24] + b"\1" + valid[25:]),
+            ("reserved", valid[:26] + b"\1" + valid[27:]),
+            ("contiguous", valid[:38] + b"\x2b" + valid[39:]),
+            ("empty", valid[:10] + bytes(4)),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    parse_fpk(data)
+
+    def test_content_sources_reject_other_files(self):
+        for message, files in (
+            ("only PNG", {"sub/x.png": solid_png()}),
+            ("lowercase", {"Badge.png": solid_png(8, 8)}),
+            ("lowercase", {"notes.txt": b"text"}),
+            ("lowercase", {"dlc.fpk": b"archive"}),
+            ("128 x 128", {"upgrade_nau_test_icon.png": solid_png(64, 64)}),
+            ("powers of two", {"badge.png": solid_png(100, 100)}),
+            ("8-bit RGBA", {"badge.png": png_bytes(8, 8, bytes(8 * 8 * 3), color=2)}),
+            ("no PNG files", {}),
+        ):
+            with (
+                self.subTest(message=message, files=sorted(files)),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                write_content_source(root, files)
+                with self.assertRaisesRegex(RuntimeError, message) as caught:
+                    discover_mods(root / "mods")
+                if files:
+                    self.assertIn(
+                        Path(sorted(files)[0]).parts[0], str(caught.exception)
+                    )
+
+    def test_content_reparse_points_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(root, {"badge.png": solid_png(8, 8)})
+            linked = source / "content/badge.png"
+            with mock.patch(
+                "build_mods._is_reparse_point", side_effect=lambda path: path == linked
+            ):
+                with self.assertRaisesRegex(RuntimeError, "reparse point.*badge.png"):
+                    assemble_lua_mod(root, "example-test")
+            self.assertFalse((root / "out/mods").exists())
+
+    def test_icon_keys_must_be_valid_and_referenced(self):
+        for message, name, lua in (
+            ("not used", "upgrade_nau_unused.png", ICON_LUA),
+            ("native icon token", "upgrade_blitz.png", b"return { 'blitz' }\n"),
+            ("valid package key", "upgrade_" + "a" * 24 + ".png", b"return {}\n"),
+            ("valid package key", "upgrade_.png", b"return {}\n"),
+            ("not used", "upgrade_nau_test.png", b"return { 'nau_test_x' }\n"),
+        ):
+            with (
+                self.subTest(name=name, message=message),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                write_content_source(root, {name: solid_png()}, lua)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    discover_mods(root / "mods")
+        for key, lua in (
+            ("nau_test_icon", ICON_LUA),
+            ("nau_other", ICON_LUA),
+            ("a" * 23, f"return {{ '{'a' * 23}' }}\n".encode("ascii")),
+        ):
+            with (
+                self.subTest(key=key),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                write_content_source(root, {f"upgrade_{key}.png": solid_png()}, lua)
+                self.assertEqual(discover_mods(root / "mods"), ["example-test"])
+
+    def test_build_packs_sorted_dds_deterministically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(
+                root,
+                {
+                    "upgrade_nau_test_icon.png": solid_png(),
+                    "badge.png": solid_png(8, 2),
+                    "atlas_1.png": solid_png(4, 4),
+                },
+            )
+            runtime, archive = build_example(root)
+            packed = (runtime / "content/dlc.fpk").read_bytes()
+            self.assertEqual(
+                [(name, len(data)) for name, data in parse_fpk(packed)],
+                [
+                    ("atlas_1.dds", 128 + 64),
+                    ("badge.dds", 128 + 64),
+                    ("upgrade_nau_test_icon.dds", 65664),
+                ],
+            )
+            self.assertEqual(
+                sorted(path.name for path in runtime.rglob("*") if path.is_file()),
+                ["dlc.fpk", "main.lua", "mod.toml"],
+            )
+            with zipfile.ZipFile(archive) as package:
+                self.assertEqual(
+                    sorted(package.namelist()),
+                    [
+                        "mods/example-test/content/dlc.fpk",
+                        "mods/example-test/main.lua",
+                        "mods/example-test/mod.toml",
+                    ],
+                )
+                self.assertEqual(
+                    package.read("mods/example-test/content/dlc.fpk"), packed
+                )
+            mod = load_manifest(source / "mod.toml")
+            self.assertEqual(
+                verify_package_archive(archive, "example-test", mod, source), ["lua"]
+            )
+            self.assertEqual(
+                verify_packages(root, ["example-test"]), {"example-test": ["lua"]}
+            )
+            build_example(root)
+            self.assertEqual((runtime / "content/dlc.fpk").read_bytes(), packed)
+
+    def test_mod_without_content_builds_without_an_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_runtime(root / "mods" / "example-test", "example-test")
+            runtime, archive = build_example(root)
+            self.assertFalse((runtime / "content").exists())
+            with zipfile.ZipFile(archive) as package:
+                self.assertEqual(
+                    sorted(package.namelist()),
+                    ["mods/example-test/main.lua", "mods/example-test/mod.toml"],
+                )
+
+    def test_content_mod_id_is_limited_to_the_title_content_name(self):
+        icon = {"upgrade_nau_test_icon.png": solid_png()}
+        longest, too_long = "a" * 35, "a" * 36
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_content_source(root, icon, package_id=longest)
+            runtime, archive = build_example(root, longest)
+            self.assertTrue((runtime / "content/dlc.fpk").is_file())
+            self.assertTrue(archive.is_file())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(root, icon, package_id=too_long)
+            mod = load_manifest(source / "mod.toml")
+            with self.assertRaisesRegex(RuntimeError, f"{too_long}.*36.*limit is 35"):
+                validate_runtime_tree(source, mod)
+            with self.assertRaisesRegex(RuntimeError, "limit is 35"):
+                build_example(root, too_long)
+            self.assertFalse((root / "out/mods" / too_long / "content").exists())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_content_source(root, icon, package_id=longest)
+            runtime, archive = build_example(root, longest)
+            renamed = Path(directory) / "renamed.zip"
+            with zipfile.ZipFile(renamed, "w") as package:
+                for name in ("mod.toml", "main.lua", "content/dlc.fpk"):
+                    data = (runtime / name).read_bytes()
+                    if name == "mod.toml":
+                        data = data.replace(longest.encode(), too_long.encode())
+                    package.writestr(f"mods/{too_long}/{name}", data)
+            long_source = write_content_source(
+                Path(directory) / "long", icon, package_id=too_long
+            )
+            long_mod = load_manifest(long_source / "mod.toml")
+            with self.assertRaisesRegex(RuntimeError, "limit is 35"):
+                verify_package_archive(renamed, too_long, long_mod, long_source)
+            packaged = Path(directory) / "packaged" / too_long
+            shutil.copytree(runtime, packaged)
+            (packaged / "mod.toml").write_bytes(
+                (runtime / "mod.toml")
+                .read_bytes()
+                .replace(longest.encode(), too_long.encode())
+            )
+            with self.assertRaisesRegex(RuntimeError, "limit is 35"):
+                validate_runtime_tree(packaged, long_mod, long_source)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_runtime(root / "mods" / too_long, too_long)
+            runtime, archive = build_example(root, too_long)
+            self.assertFalse((runtime / "content").exists())
+            self.assertTrue(archive.is_file())
+
+    def test_archive_larger_than_the_title_limit_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_content_source(root, {"upgrade_nau_test_icon.png": solid_png()})
+            with mock.patch("mod_content.MAX_ARCHIVE_BYTES", 65663):
+                with self.assertRaisesRegex(RuntimeError, "exceeds 65663 bytes"):
+                    build_example(root)
+
+    def test_packaged_archive_must_match_the_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(
+                root, {"upgrade_nau_test_icon.png": solid_png()}
+            )
+            runtime, archive = build_example(root)
+            mod = load_manifest(source / "mod.toml")
+            packed = (runtime / "content/dlc.fpk").read_bytes()
+            changed = bytearray(packed)
+            changed[-1] ^= 1
+            for message, replacement in (
+                ("differs", bytes(changed)),
+                ("not an FPK", b"junk" + packed[4:]),
+                ("trailing", packed + b"x"),
+            ):
+                with self.subTest(message=message, scope="tree"):
+                    (runtime / "content/dlc.fpk").write_bytes(replacement)
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        validate_runtime_tree(runtime, mod, source)
+                with self.subTest(message=message, scope="zip"):
+                    broken = Path(directory) / "broken.zip"
+                    with zipfile.ZipFile(broken, "w") as package:
+                        for name, data in (
+                            ("mod.toml", (runtime / "mod.toml").read_bytes()),
+                            ("main.lua", (runtime / "main.lua").read_bytes()),
+                            ("content/dlc.fpk", replacement),
+                        ):
+                            package.writestr(f"mods/example-test/{name}", data)
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        verify_package_archive(broken, "example-test", mod, source)
+            (runtime / "content/dlc.fpk").write_bytes(packed)
+            validate_runtime_tree(runtime, mod, source)
+
+    def test_packaged_archive_requires_matching_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(
+                root, {"upgrade_nau_test_icon.png": solid_png()}
+            )
+            runtime, archive = build_example(root)
+            mod = load_manifest(source / "mod.toml")
+            plain = write_runtime(
+                root / "plain" / "mods" / "example-test", "example-test"
+            )
+            with self.assertRaisesRegex(RuntimeError, "without content sources"):
+                validate_runtime_tree(runtime, mod, plain)
+            with self.assertRaisesRegex(RuntimeError, "without content sources"):
+                verify_package_archive(archive, "example-test", mod, plain)
+            with self.assertRaisesRegex(RuntimeError, "without content sources"):
+                verify_package_archive(archive, "example-test", mod)
+            (runtime / "content/dlc.fpk").unlink()
+            with self.assertRaisesRegex(RuntimeError, "no content/dlc.fpk"):
+                validate_runtime_tree(runtime, mod, source)
+            bare = Path(directory) / "bare.zip"
+            with zipfile.ZipFile(bare, "w") as package:
+                package.writestr("mods/example-test/mod.toml", LUA_MANIFEST)
+                package.writestr("mods/example-test/main.lua", ICON_LUA)
+            with self.assertRaisesRegex(RuntimeError, "missing"):
+                verify_package_archive(bare, "example-test", mod, source)
+
+    def test_packaged_content_allows_only_the_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_content_source(
+                root, {"upgrade_nau_test_icon.png": solid_png()}
+            )
+            runtime, _ = build_example(root)
+            mod = load_manifest(source / "mod.toml")
+            (runtime / "content/upgrade_nau_test_icon.png").write_bytes(solid_png())
+            with self.assertRaisesRegex(RuntimeError, "unsupported runtime package"):
+                validate_runtime_tree(runtime, mod, source)
+
+    def test_naval_air_upgrades_ships_twelve_icons(self):
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(
+                repository / "mods/naval-air-upgrades", root / "mods/naval-air-upgrades"
+            )
+            assemble_lua_mod(root, "naval-air-upgrades")
+            packed = (root / "out/mods/naval-air-upgrades/content/dlc.fpk").read_bytes()
+        entries = parse_fpk(packed)
+        self.assertEqual(
+            [name for name, _ in entries],
+            sorted(
+                f"upgrade_nau_{key}.dds"
+                for key in (
+                    "ship_raider", "ship_targeting", "ship_armor",
+                    "ship_flak", "ship_mobility", "ship_support",
+                    "plane_dogfighting", "plane_interception", "plane_siege",
+                    "plane_targeting", "plane_bombardment", "plane_range",
+                )
+            ),
+        )  # fmt: skip
+        for name, data in entries:
+            with self.subTest(name=name):
+                self.assertEqual(len(data), 65664)
+                self.assertEqual(data[:4], b"DDS ")
+                self.assertEqual(
+                    struct.unpack_from("<5I", data, 4)[:2], (124, 0x00081007)
+                )
 
 
 if __name__ == "__main__":

@@ -124,6 +124,8 @@ out/mods/<id>/
   README.md      optional
   LICENSE*       optional existing license files
   assets/        optional mod-owned runtime files
+  content/
+    dlc.fpk      built from the source content/ folder, when present
 ```
 
 Native source, native binaries, CMake files, `code/`, and root-level files
@@ -136,6 +138,40 @@ Each build writes the runtime tree and a ZIP rooted at `mods/<id>/`. See
 [Build packages](development.md#build-packages) for commands and output paths.
 After installation, use F2 to check compatibility, save the loadout, and
 restart. Then verify the intended gameplay effect.
+
+## Content sources
+
+A mod may add game files, such as upgrade icons, by placing PNG sources under
+`mods/<id>/content/`. The folder holds only `*.png` files named with lowercase
+ASCII letters, digits and underscores, such as `upgrade_my_icon.png`. Other
+extensions, subfolders, links and a committed `dlc.fpk` are rejected.
+
+Each PNG must be 8-bit RGBA (color type 6) and not interlaced. Files whose
+names start with `upgrade_` must be exactly 128 x 128 pixels. Other files must
+have a power-of-two width and height of at most 1024.
+
+The build converts each PNG to an uncompressed 32-bit DDS texture named
+`<stem>.dds` and packs the textures, sorted by name, into
+`content/dlc.fpk` in the runtime tree. The same sources always produce the
+same archive bytes. The PNG sources are not copied into the package, and a mod
+without `content/` has no archive. The title registers the archive of an
+enabled mod at startup and finds each file by its bare name, ignoring case,
+so a mod with content needs a restart after it is enabled. An archive larger
+than 256 MiB is rejected. The title registers the archive under the content
+name `rr_mod_<id>` and refuses a name longer than 42 characters, so a mod with
+`content/` needs an ID of at most 35 characters; other mods may use up to 63.
+
+A `naval_air_upgrade` rule whose `icon` is a package key `k` uses the file
+`upgrade_<k>.dds`, built from `content/upgrade_<k>.png`. A key has 1 to 23
+lowercase letters, digits or underscores and is not one of the native icons
+`blitz`, `infiltration`, `guerilla`, `loyalty`, `engineer`, `leadership`,
+`march`, `medic` or `scout`. The verifier requires the Lua entry to contain the
+quoted key, so an icon file that no rule uses is an error. Keep each key unique
+to its package, for example with a package prefix.
+
+The packaged `dlc.fpk` must equal the archive rebuilt from the sources.
+Commit only art you created or have the right to distribute under this
+repository's license; never retail game files or art derived from them.
 
 ## Nation Select Text
 
