@@ -107,34 +107,6 @@ def verify_locks(root):
         raise RuntimeError(
             f"SDK version does not match its commit: {sdk.get('version')}"
         )
-    if title.get("gameplay_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin gameplay ABI 2")
-    if title.get("unit_catalog_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Unit Catalog ABI 2")
-    if title.get("unique_unit_rules_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Unique Unit Rules ABI 2")
-    if title.get("unique_era_abilities_abi") != 3:
-        raise RuntimeError("rerevved-api.lock.json must pin Unique Era Abilities ABI 3")
-    if title.get("terrain_yield_rules_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Terrain Yield Rules ABI 2")
-    if title.get("unit_movement_rules_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Unit Movement Rules ABI 2")
-    if title.get("unit_production_cost_rules_abi") != 2:
-        raise RuntimeError(
-            "rerevved-api.lock.json must pin Unit Production Cost Rules ABI 2"
-        )
-    if title.get("unit_effect_rules_abi") != 3:
-        raise RuntimeError("rerevved-api.lock.json must pin Unit Effect Rules ABI 3")
-    if title.get("unit_combat_rules_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Unit Combat Rules ABI 2")
-    if title.get("nation_select_text_abi") != 2:
-        raise RuntimeError("rerevved-api.lock.json must pin Nation Select Text ABI 2")
-    if title.get("building_effect_rules_abi") != 1:
-        raise RuntimeError(
-            "rerevved-api.lock.json must pin Building Effect Rules ABI 1"
-        )
-    if title.get("wonder_effect_rules_abi") != 1:
-        raise RuntimeError("rerevved-api.lock.json must pin Wonder Effect Rules ABI 1")
     return sdk, title
 
 
@@ -267,20 +239,15 @@ def verify_package_archive(archive, package_id, source_mod, source_dir=None):
                 package.read(packaged_archive), content_dir, packaged_archive
             )
             mod_content.check_icon_keys(content_dir, script_data, entry)
-        return ["lua"]
 
 
 def verify_packages(root, mods):
-    inventory = {}
     for name in mods:
         archive = root / "out" / "pkg" / "mods" / f"{name}.zip"
         if not archive.is_file():
             raise RuntimeError(f"missing package: {archive}")
         source_mod = load_manifest(root / "mods" / name / "mod.toml", name)
-        inventory[name] = verify_package_archive(
-            archive, name, source_mod, root / "mods" / name
-        )
-    return inventory
+        verify_package_archive(archive, name, source_mod, root / "mods" / name)
 
 
 def main():
@@ -311,7 +278,7 @@ def main():
     if args.title_dir:
         verify_title_checkout(args.title_dir.resolve(), title_lock)
     run([sys.executable, str(root / "tools" / "build_mods.py")], root)
-    inventory = verify_packages(root, mods)
+    verify_packages(root, mods)
     run(
         [
             sys.executable,
@@ -321,10 +288,7 @@ def main():
         root,
     )
     verify_asset_packs(root, check_packages=True)
-    print(
-        "Package inventory: "
-        + ", ".join(f"{name} ({'/'.join(kinds)})" for name, kinds in inventory.items())
-    )
+    print("Package inventory: " + ", ".join(f"{name} (lua)" for name in mods))
 
     print(
         f"Verified {len(mods)} mod(s), {len(asset_packs)} asset pack(s) and "

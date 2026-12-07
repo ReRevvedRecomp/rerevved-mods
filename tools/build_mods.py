@@ -489,11 +489,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod", action="append", dest="mods", metavar="ID")
     parser.add_argument(
-        "--package",
-        action="store_true",
-        help="compatibility option; Lua archives are always created",
-    )
-    parser.add_argument(
         "--list", action="store_true", help="List discovered mods and exit"
     )
     args = parser.parse_args()

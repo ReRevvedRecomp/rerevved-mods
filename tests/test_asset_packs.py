@@ -222,10 +222,7 @@ class AssetPackTests(unittest.TestCase):
             package_mod(root, "example-pack")
             package_asset_pack(root, "example-pack")
 
-            self.assertEqual(
-                verify_packages(root, ["example-pack"]),
-                {"example-pack": ["lua"]},
-            )
+            verify_packages(root, ["example-pack"])
             self.assertEqual(
                 verify_asset_packs(root, check_packages=True), ["example-pack"]
             )
