@@ -12,7 +12,7 @@ package has a manifest and a single Lua declaration under `mods/<id>/`.
 | Cataphracts Defense | `cataphracts-defense` | Roman Cataphracts gain +1 base Defense. |
 | Chinese Archer Attack | `chinese-archer-attack` | The Chinese Ancient era ability becomes +1 Attack for Archers and Crossbow Archers. |
 | Chinese Library Gold | `chinese-library-gold` | Chinese-owned Libraries add +1 to final city Gold, preserving native Science. |
-| Crossbow Archers | `crossbow-archers` | Every civilization can build Crossbow Archers between Engineering and Mass Production. China's are named Chu Ko Nu. |
+| Crossbow Archers | `crossbow-archers` | Engineering unlocks Crossbow Archers. China's are named Chu Ko Nu. |
 | Founding Militia | `founding-militia` | Each newly founded human or AI city gets an extra Militia with Loyalty. |
 | Hills Production | `hills-production` | Hills gain +1 base Production for every player. Requires ReRevved 0.5.0 or newer. |
 | Hoplite Loyalty | `hoplite-loyalty` | Newly created Greek Hoplites receive Loyalty; the cost rule uses -30 percentage points. |
