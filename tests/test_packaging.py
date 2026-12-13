@@ -74,8 +74,15 @@ LUA_PACKAGES = {
     "chinese-archer-attack": ["era_unit_ability", "nation_select_text"],
     "chinese-library-gold": ["building_yield"],
     "crossbow-archers": ["crossbow_archer_unit"],
-    "coastal-assault": ["naval_city_attack"],
-    "naval-air-upgrades": ["naval_air_rank", "naval_air_upgrade"],
+    "air-upgrades": ["naval_air_rank", "naval_air_upgrade"],
+    "naval-warfare": [
+        "naval_city_attack",
+        "shore_ship_attack",
+        "unit_stealth",
+        "building_veteran",
+        "naval_air_rank",
+        "naval_air_upgrade",
+    ],
 }
 
 
@@ -96,10 +103,10 @@ class LuaPackagingTests(unittest.TestCase):
         self.assertEqual(
             discovered,
             [
+                "air-upgrades",
                 "cataphracts-defense",
                 "chinese-archer-attack",
                 "chinese-library-gold",
-                "coastal-assault",
                 "crossbow-archers",
                 "founding-militia",
                 "hills-production",
@@ -107,7 +114,7 @@ class LuaPackagingTests(unittest.TestCase):
                 "jaguar-woodsman",
                 "keshik-movement",
                 "mongol-horseback",
-                "naval-air-upgrades",
+                "naval-warfare",
                 "stonehenge-religion",
             ],
         )
@@ -1359,35 +1366,43 @@ class ModContentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unsupported runtime package"):
                 validate_runtime_tree(runtime, mod, source)
 
-    def test_naval_air_upgrades_ships_twelve_icons(self):
+    def test_upgrade_packages_ship_six_icons_each(self):
         repository = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            shutil.copytree(
-                repository / "mods/naval-air-upgrades", root / "mods/naval-air-upgrades"
-            )
-            assemble_lua_mod(root, "naval-air-upgrades")
-            packed = (root / "out/mods/naval-air-upgrades/content/dlc.fpk").read_bytes()
-        entries = parse_fpk(packed)
-        self.assertEqual(
-            [name for name, _ in entries],
-            sorted(
-                f"upgrade_nau_{key}.dds"
-                for key in (
-                    "ship_raider", "ship_targeting", "ship_armor",
-                    "ship_flak", "ship_mobility", "ship_support",
-                    "plane_dogfighting", "plane_interception", "plane_siege",
-                    "plane_targeting", "plane_bombardment", "plane_range",
-                )
+        packages = {
+            "naval-warfare": (
+                "nw_ship",
+                ("raider", "targeting", "armor", "privateer", "mobility", "support"),
             ),
-        )  # fmt: skip
-        for name, data in entries:
-            with self.subTest(name=name):
-                self.assertEqual(len(data), 65664)
-                self.assertEqual(data[:4], b"DDS ")
-                self.assertEqual(
-                    struct.unpack_from("<5I", data, 4)[:2], (124, 0x00081007)
+            "air-upgrades": (
+                "au_plane",
+                (
+                    "dogfighting", "interception", "siege",
+                    "targeting", "bombardment", "range",
+                ),
+            ),
+        }  # fmt: skip
+        for package_id, (prefix, keys) in packages.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shutil.copytree(
+                    repository / "mods" / package_id, root / "mods" / package_id
                 )
+                assemble_lua_mod(root, package_id)
+                packed = (
+                    root / "out/mods" / package_id / "content/dlc.fpk"
+                ).read_bytes()
+            entries = parse_fpk(packed)
+            self.assertEqual(
+                [name for name, _ in entries],
+                sorted(f"upgrade_{prefix}_{key}.dds" for key in keys),
+            )
+            for name, data in entries:
+                with self.subTest(package_id=package_id, name=name):
+                    self.assertEqual(len(data), 65664)
+                    self.assertEqual(data[:4], b"DDS ")
+                    self.assertEqual(
+                        struct.unpack_from("<5I", data, 4)[:2], (124, 0x00081007)
+                    )
 
 
 if __name__ == "__main__":

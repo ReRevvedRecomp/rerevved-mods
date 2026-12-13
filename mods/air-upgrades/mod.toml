@@ -1,11 +1,11 @@
 manifest_version = 2
 
 [mod]
-id = "naval-air-upgrades"
-name = "Naval and Air Upgrades"
+id = "air-upgrades"
+name = "Air Upgrades"
 version = "1.0"
 author = "Aeshur"
-description = "Ships and aircraft earn rank and each chooses from six Elite upgrades."
+description = "Bombers and Fighters become Veteran and Elite by winning battles. Elite planes choose an upgrade."
 
 [payload]
 kind = "lua"

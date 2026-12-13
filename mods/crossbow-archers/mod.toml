@@ -5,7 +5,7 @@ id = "crossbow-archers"
 name = "Crossbow Archers"
 version = "1.0"
 author = "Aeshur"
-description = "Every civilization can build Crossbow Archers between Engineering and Mass Production. China's are named Chu Ko Nu."
+description = "Engineering unlocks Crossbow Archers. China's are named Chu Ko Nu."
 
 [payload]
 kind = "lua"
