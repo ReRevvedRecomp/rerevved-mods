@@ -71,7 +71,9 @@ LUA_PACKAGES = {
     "hoplite-loyalty": ["unit_effect", "unit_production_cost", "nation_select_text"],
     "mongol-horseback": ["era_technology_ability", "nation_select_text"],
     "stonehenge-religion": ["wonder_completion_technology"],
+    "chinese-archer-attack": ["era_unit_ability", "nation_select_text"],
     "chinese-library-gold": ["building_yield"],
+    "crossbow-archers": ["crossbow_archer_unit"],
     "coastal-assault": ["naval_city_attack"],
     "naval-air-upgrades": ["naval_air_rank", "naval_air_upgrade"],
 }
@@ -95,8 +97,10 @@ class LuaPackagingTests(unittest.TestCase):
             discovered,
             [
                 "cataphracts-defense",
+                "chinese-archer-attack",
                 "chinese-library-gold",
                 "coastal-assault",
+                "crossbow-archers",
                 "founding-militia",
                 "hills-production",
                 "hoplite-loyalty",
