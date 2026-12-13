@@ -1,6 +1,6 @@
 # First-party package catalog
 
-Every title release includes the eleven packages below, disabled by default.
+Every title release includes the thirteen packages below, disabled by default.
 The title's [mods guide](https://github.com/ReRevvedRecomp/rerevved/blob/main/docs/mods.md) covers enabling them. Each
 package has a manifest and a single Lua declaration under `mods/<id>/`.
 
@@ -9,8 +9,10 @@ package has a manifest and a single Lua declaration under `mods/<id>/`.
 | Package | ID | Declared gameplay change |
 |---|---|---|
 | Cataphracts Defense | `cataphracts-defense` | Roman Cataphracts gain +1 base Defense. |
+| Chinese Archer Attack | `chinese-archer-attack` | The Chinese Ancient era ability becomes +1 Attack for Archers and Crossbow Archers. |
 | Chinese Library Gold | `chinese-library-gold` | Chinese-owned Libraries add +1 to final city Gold, preserving native Science. |
 | Coastal Assault | `coastal-assault` | Ships other than Galleys attack enemy cities. |
+| Crossbow Archers | `crossbow-archers` | Every civilization can build Crossbow Archers between Engineering and Mass Production. China's are named Chu Ko Nu. |
 | Founding Militia | `founding-militia` | Each newly founded human or AI city gets an extra Militia with Loyalty. |
 | Hills Production | `hills-production` | Hills gain +1 base Production for every player. Requires ReRevved 0.5.0 or newer. |
 | Hoplite Loyalty | `hoplite-loyalty` | Newly created Greek Hoplites receive Loyalty; the cost rule uses -30 percentage points. |
@@ -29,7 +31,9 @@ Edit the local values in `mods/<id>/main.lua`, not generated output, then
 | Package | Local value or declaration | Text maintenance |
 |---|---|---|
 | Cataphracts Defense | `defense_bonus = 1` | Nation Select text uses the same value. |
+| Chinese Archer Attack | `era_unit_ability` with `ability = 'archers_plus_one_attack'` | Keep the ability selector and its text consistent. |
 | Chinese Library Gold | `building_yield` with `gold_addition = 1` | No Nation Select text rule. |
+| Crossbow Archers | `attack = 3`, `defense = 4`, `production = 20` | No Nation Select text rule. |
 | Hills Production | `production_bonus = 1` | No Nation Select text rule. |
 | Hoplite Loyalty | `production_delta = -30` | The `10 Production` text is authored separately; update and verify it after a cost edit. |
 | Jaguar Woodsman | `forest_bonus = 50` | Both combat deltas and Nation Select text use this value. |
@@ -76,6 +80,10 @@ Do not treat every syntactically valid number as a supported gameplay value.
   [Content sources](making-mods.md#content-sources).
 - Stonehenge does not grant Religion on load, activation, or city capture.
   Already acquired Religion is not removed when the package is disabled.
+- The Crossbow Archers package ships no body or icon, so the unit looks like
+  an Archer and shows the Archer's icon.
+- Chinese Archer Attack works without Crossbow Archers; China's bonus then
+  reaches only Archers.
 - Chinese Library Gold applies to existing Libraries as well as new ones.
   Previously credited Gold is not undone by disabling the package. Signed
   amounts and overflow handling follow the title's

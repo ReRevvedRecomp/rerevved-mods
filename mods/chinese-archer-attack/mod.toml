@@ -1,0 +1,15 @@
+manifest_version = 2
+
+[mod]
+id = "chinese-archer-attack"
+name = "Chinese Archer Attack"
+version = "1.0"
+author = "Aeshur"
+description = "Replaces the Chinese Ancient era ability with +1 Attack for Archers and Crossbow Archers."
+
+[payload]
+kind = "lua"
+entry = "main.lua"
+api = "rerevved.rules"
+api_version = 1
+requires = ["era_unit_ability", "nation_select_text"]
