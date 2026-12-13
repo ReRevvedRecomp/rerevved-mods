@@ -1,0 +1,15 @@
+manifest_version = 2
+
+[mod]
+id = "naval-warfare"
+name = "Naval Warfare"
+version = "1.0"
+author = "Aeshur"
+description = "Ships can attack cities. Ranged land units can attack ships from the coast. Submarines are hidden. Harbors build Veteran ships. Ships become Veteran and Elite by winning battles. Elite ships choose an upgrade."
+
+[payload]
+kind = "lua"
+entry = "main.lua"
+api = "rerevved.rules"
+api_version = 1
+requires = ["naval_city_attack", "shore_ship_attack", "unit_stealth", "building_veteran", "naval_air_rank", "naval_air_upgrade"]
