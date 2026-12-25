@@ -193,6 +193,7 @@ class LuaFormatterTests(unittest.TestCase):
             root = Path(directory)
             names = (
                 "mods/example/main.lua",
+                "civilizations/example/rules.lua",
                 "mods/example/nested/extra.lua",
                 "mods/common/helper.lua",
                 "tests/fixture.lua",
@@ -207,10 +208,20 @@ class LuaFormatterTests(unittest.TestCase):
                 mock.patch.object(format_lua, "ROOT", root),
                 mock.patch("format_lua.subprocess.run", return_value=result) as git,
             ):
-                self.assertEqual(format_lua._tracked_lua(), ["mods/example/main.lua"])
+                self.assertEqual(
+                    format_lua._tracked_lua(),
+                    ["civilizations/example/rules.lua", "mods/example/main.lua"],
+                )
                 self.assertEqual(
                     git.call_args.args[0],
-                    ["git", "ls-files", "-z", "--", "mods/*/*.lua"],
+                    [
+                        "git",
+                        "ls-files",
+                        "-z",
+                        "--",
+                        "mods/*/*.lua",
+                        "civilizations/*/*.lua",
+                    ],
                 )
 
     def test_scope_reports_git_failure(self):

@@ -16,6 +16,7 @@ PACKAGE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 PACKAGE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+$")
 MANIFEST_TOP_LEVEL_KEYS = {"manifest_version", "mod", "payload"}
+MANIFEST_CONTENT_KEYS = {"kind", "definition"}
 MANIFEST_KEYS = {
     "id",
     "name",
@@ -29,6 +30,24 @@ ASSET_DIRECTORY = "assets"
 CONTENT_ARCHIVE = (
     PurePosixPath(mod_content.CONTENT_DIRECTORY) / mod_content.ARCHIVE_NAME
 )
+CIVILIZATIONS_DIRECTORY = "civilizations"
+CIVILIZATION_CONTENT_KIND = "civilization"
+CIVILIZATION_VOICE_STEM_RE = re.compile(r"^[a-z0-9_]{1,31}$")
+CIVILIZATION_VOICE_CODE_RE = re.compile(r"^[A-Z0-9]{1,15}$")
+CIVILIZATION_IMAGE_FILES = {
+    "icon.dds": (False, "icon"),
+    "leader.dds": (False, "leader portrait"),
+    "leader_large.dds": (True, "large leader portrait"),
+}
+CIVILIZATION_SMALL_IMAGE = "achievement_win.dds"
+CIVILIZATION_MUSIC_FILES = {"music.mp3", "music_short.mp3"}
+CIVILIZATION_FILE_SIZE_LIMIT = 1 << 20
+CIVILIZATION_MUSIC_SIZE_LIMIT = 71136
+CIVILIZATION_CITY_COUNT = 16
+CIVILIZATION_NAME_LIMIT = 63
+CIVILIZATION_LINE_LIMIT = 120
+CIVILIZATION_ERA_BONUS_LIMIT = 80
+CIVILIZATION_LEADER_FIGURE_LIMIT = 31
 LUA_PAYLOAD_KEYS = {"kind", "entry", "api", "api_version", "requires"}
 LUA_SOURCE_LIMIT = 256 * 1024
 NATIVE_SOURCE_SUFFIXES = {
@@ -130,6 +149,38 @@ def parse_manifest_data(value, source, expected_id=None):
         _validate_version(mod["min_game_version"], "[mod].min_game_version", source)
     payload = _validate_lua_payload(value.get("payload"), source)
     return {**mod, "payload": payload}
+
+
+def parse_civilization_manifest_data(value, source, expected_id=None):
+    """Return validated Lua metadata for a custom civilization package."""
+    if not isinstance(value, dict):
+        raise RuntimeError(f"{source}: manifest must be a TOML table")
+    content = value.get("content")
+    if not isinstance(content, dict):
+        raise RuntimeError(f"{source}: [content] table is required for a civilization")
+    _reject_unknown(source, "[content]", content, MANIFEST_CONTENT_KEYS)
+    if content.get("kind") != CIVILIZATION_CONTENT_KIND:
+        raise RuntimeError(
+            f"{source}: [content].kind must be {CIVILIZATION_CONTENT_KIND}"
+        )
+    definition = _require_string(
+        content.get("definition"), "[content].definition", source, nonempty=True
+    )
+    if (
+        not re.fullmatch(r"[a-z0-9_-]{1,58}\.toml", definition)
+        or not definition.endswith(".toml")
+        or any(char in definition for char in "/\\:<>" + '"|?*')
+        or any(ord(char) < 32 for char in definition)
+        or PureWindowsPath(definition).is_reserved()
+        or PurePosixPath(definition).name != definition
+    ):
+        raise RuntimeError(
+            f"{source}: [content].definition must be one safe direct-child .toml filename"
+        )
+    base = dict(value)
+    base.pop("content")
+    mod = parse_manifest_data(base, source, expected_id)
+    return {**mod, "content": {"kind": content["kind"], "definition": definition}}
 
 
 def _native_fields(value):
@@ -267,6 +318,239 @@ def load_manifest(path, expected_id=None):
     return parse_manifest_data(value, path, expected_id)
 
 
+def load_civilization_manifest(path, expected_id=None):
+    try:
+        value = tomllib.loads(path.read_text(encoding="ascii"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise RuntimeError(f"{path}: invalid TOML: {error}") from error
+    return parse_civilization_manifest_data(value, path, expected_id)
+
+
+def _read_u32(data, offset):
+    return int.from_bytes(data[offset : offset + 4], "little")
+
+
+def validate_civilization_dds(data, source, *, large=False):
+    """Validate one of the uncompressed A8R8G8B8 civilization portraits."""
+    if len(data) > CIVILIZATION_FILE_SIZE_LIMIT:
+        raise RuntimeError(
+            f"{source}: DDS file exceeds {CIVILIZATION_FILE_SIZE_LIMIT} bytes"
+        )
+    if (
+        len(data) < 128
+        or data[:4] != b"DDS "
+        or _read_u32(data, 4) != 124
+        or _read_u32(data, 76) != 32
+        or (_read_u32(data, 80) & 0x41) != 0x41
+        or _read_u32(data, 88) != 32
+        or _read_u32(data, 92) != 0x00FF0000
+        or _read_u32(data, 96) != 0x0000FF00
+        or _read_u32(data, 100) != 0x000000FF
+        or _read_u32(data, 104) != 0xFF000000
+    ):
+        raise RuntimeError(
+            f"{source}: expected an uncompressed 32-bit A8R8G8B8 DDS file"
+        )
+    width, height = _read_u32(data, 16), _read_u32(data, 12)
+    if (
+        width == 0
+        or height == 0
+        or width > 4096
+        or height > 4096
+        or len(data) - 128 != width * height * 4
+    ):
+        raise RuntimeError(f"{source}: DDS pixels have the wrong length")
+    if large:
+        valid = height == 348 and width <= 512
+        expected = "height 348 and width up to 512"
+    else:
+        valid = width == 128 and height == 128
+        expected = "128 x 128"
+    if not valid:
+        raise RuntimeError(f"{source}: DDS is {width} x {height}, expected {expected}")
+
+
+def validate_mpeg_layer3(data, source):
+    """Validate a complete sequence of MPEG audio Layer 3 frames."""
+    if not data or len(data) > CIVILIZATION_MUSIC_SIZE_LIMIT:
+        raise RuntimeError(
+            f"{source}: MP3 must be 1 to {CIVILIZATION_MUSIC_SIZE_LIMIT} bytes"
+        )
+    bitrate_v1 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+    bitrate_v2 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+    sample_rates_v1 = (44100, 48000, 32000)
+    position = 0
+    while position < len(data):
+        if len(data) - position < 4:
+            raise RuntimeError(f"{source}: MP3 has a truncated frame header")
+        version = (data[position + 1] >> 3) & 3
+        layer = (data[position + 1] >> 1) & 3
+        bitrate = data[position + 2] >> 4
+        rate = (data[position + 2] >> 2) & 3
+        if (
+            data[position] != 0xFF
+            or (data[position + 1] & 0xE0) != 0xE0
+            or version == 1
+            or layer != 1
+            or bitrate in (0, 15)
+            or rate == 3
+        ):
+            raise RuntimeError(f"{source}: MP3 is not whole MPEG audio Layer 3 frames")
+        mpeg1 = version == 3
+        kbps = (bitrate_v1 if mpeg1 else bitrate_v2)[bitrate]
+        sample_rate = sample_rates_v1[rate] >> (
+            0 if mpeg1 else 1 if version == 2 else 2
+        )
+        padding = (data[position + 2] >> 1) & 1
+        frame_length = (144 if mpeg1 else 72) * kbps * 1000 // sample_rate + padding
+        if frame_length > len(data) - position:
+            raise RuntimeError(f"{source}: MP3 has a truncated frame")
+        position += frame_length
+
+
+def _civilization_text(value, field, source, limit, *, nonempty=True):
+    if (
+        not isinstance(value, str)
+        or (nonempty and not value)
+        or len(value) > limit
+        or not value.isascii()
+        or any(ord(char) < 32 or char in "@%" for char in value)
+    ):
+        state = "nonempty " if nonempty else ""
+        raise RuntimeError(
+            f"{source}: {field} must be {state}printable ASCII text of at most {limit} characters"
+        )
+    return value
+
+
+def validate_civilization_definition(data, source):
+    """Parse and validate the title-facing civilization definition."""
+    if len(data) > CIVILIZATION_FILE_SIZE_LIMIT:
+        raise RuntimeError(
+            f"{source}: definition exceeds {CIVILIZATION_FILE_SIZE_LIMIT} bytes"
+        )
+    try:
+        definition = tomllib.loads(data.decode("ascii"))
+    except (UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise RuntimeError(f"{source}: invalid TOML: {error}") from error
+    for field in ("civilization", "leader"):
+        _civilization_text(
+            definition.get(field), field, source, CIVILIZATION_NAME_LIMIT
+        )
+    colour = definition.get("colour")
+    if not isinstance(colour, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", colour):
+        raise RuntimeError(f"{source}: colour must use #RRGGBB syntax")
+    cities = definition.get("cities")
+    if not isinstance(cities, list) or len(cities) != CIVILIZATION_CITY_COUNT:
+        raise RuntimeError(
+            f"{source}: cities must contain {CIVILIZATION_CITY_COUNT} names"
+        )
+    for index, city in enumerate(cities, 1):
+        _civilization_text(
+            city,
+            f"cities[{index}]",
+            source,
+            CIVILIZATION_NAME_LIMIT,
+        )
+    eras = definition.get("era_bonuses")
+    if not isinstance(eras, dict):
+        raise RuntimeError(f"{source}: era_bonuses must be a table")
+    for era in ("ancient", "medieval", "industrial", "modern"):
+        _civilization_text(
+            eras.get(era),
+            f"era_bonuses.{era}",
+            source,
+            CIVILIZATION_ERA_BONUS_LIMIT,
+        )
+    for field in ("starting_bonus", "special_units"):
+        if field in definition:
+            _civilization_text(
+                definition[field],
+                field,
+                source,
+                CIVILIZATION_LINE_LIMIT,
+                nonempty=False,
+            )
+    if "leader_figure" in definition:
+        figure = definition["leader_figure"]
+        if (
+            not isinstance(figure, str)
+            or not 1 <= len(figure) <= CIVILIZATION_LEADER_FIGURE_LIMIT
+            or not CIVILIZATION_VOICE_STEM_RE.fullmatch(figure)
+        ):
+            raise RuntimeError(
+                f"{source}: leader_figure must be 1 to "
+                f"{CIVILIZATION_LEADER_FIGURE_LIMIT} lowercase letters, digits or underscores"
+            )
+    achievements = definition.get("achievements")
+    if achievements is not None:
+        if not isinstance(achievements, dict):
+            raise RuntimeError(f"{source}: achievements must be a table")
+        if "win" in achievements and achievements["win"] != CIVILIZATION_SMALL_IMAGE:
+            raise RuntimeError(
+                f"{source}: achievements.win must be {CIVILIZATION_SMALL_IMAGE}"
+            )
+    unique_unit = definition.get("unique_unit")
+    if unique_unit is not None:
+        if not isinstance(unique_unit, dict):
+            raise RuntimeError(f"{source}: unique_unit must be a table")
+        for field in ("base", "name", "army"):
+            _civilization_text(
+                unique_unit.get(field),
+                f"unique_unit.{field}",
+                source,
+                CIVILIZATION_NAME_LIMIT,
+            )
+    voice = definition.get("voice")
+    if voice is not None:
+        if not isinstance(voice, dict):
+            raise RuntimeError(f"{source}: voice must be a table")
+        if voice.get("directory", "voice") != "voice":
+            raise RuntimeError(f"{source}: voice.directory must be voice")
+        stem = voice.get("stem")
+        code = voice.get("code")
+        entries = voice.get("entries")
+        if not isinstance(stem, str) or not CIVILIZATION_VOICE_STEM_RE.fullmatch(stem):
+            raise RuntimeError(f"{source}: voice.stem is invalid")
+        if not isinstance(code, str) or not CIVILIZATION_VOICE_CODE_RE.fullmatch(code):
+            raise RuntimeError(f"{source}: voice.code is invalid")
+        if (
+            not isinstance(entries, list)
+            or not entries
+            or len(entries) > 20
+            or any(
+                type(entry) is not int or not 1 <= entry <= 9999 for entry in entries
+            )
+            or len(set(entries)) != len(entries)
+        ):
+            raise RuntimeError(
+                f"{source}: voice.entries must contain at most 20 distinct integers from 1 to 9999"
+            )
+    return definition
+
+
+def _civilization_voice_paths(definition):
+    voice = definition.get("voice")
+    if voice is None:
+        return set()
+    stem = voice["stem"]
+    return {PurePosixPath("voice") / f"{stem}{entry}.mp3" for entry in voice["entries"]}
+
+
+def _civilization_required_paths(manifest, definition):
+    required = {
+        PurePosixPath("mod.toml"),
+        PurePosixPath(manifest["content"]["definition"]),
+        PurePosixPath(manifest["payload"]["entry"]),
+        *(PurePosixPath(name) for name in CIVILIZATION_IMAGE_FILES),
+        *_civilization_voice_paths(definition),
+    }
+    achievements = definition.get("achievements", {})
+    if "win" in achievements:
+        required.add(PurePosixPath(CIVILIZATION_SMALL_IMAGE))
+    return required
+
+
 def discover_mods(source_root):
     """Return Lua package IDs discovered under the source root."""
     mods = []
@@ -286,6 +570,32 @@ def discover_mods(source_root):
         validate_runtime_tree(entry, mod)
         mods.append(entry.name)
     return mods
+
+
+def discover_civilizations(source_root):
+    """Return civilization package IDs discovered under the source root."""
+    source_root = Path(source_root)
+    if not source_root.exists():
+        return []
+    if _is_reparse_point(source_root) or not source_root.is_dir():
+        raise RuntimeError(
+            f"civilization source root is not a directory: {source_root}"
+        )
+    civilizations = []
+    for entry in sorted(source_root.iterdir()):
+        if not entry.is_dir():
+            raise RuntimeError(f"invalid civilization source entry: {entry}")
+        if _is_reparse_point(entry):
+            raise RuntimeError(f"reparse point in civilization package: {entry}")
+        if not PACKAGE_ID_RE.fullmatch(entry.name) or len(entry.name) > 63:
+            raise RuntimeError(f"invalid civilization source directory: {entry.name}")
+        manifest = entry / "mod.toml"
+        if _is_reparse_point(manifest) or not manifest.is_file():
+            raise RuntimeError(f"civilization has no manifest: {entry.name}")
+        parsed = load_civilization_manifest(manifest, entry.name)
+        validate_civilization_tree(entry, parsed)
+        civilizations.append(entry.name)
+    return civilizations
 
 
 def _is_reparse_point(path):
@@ -316,6 +626,112 @@ def _reparse_points(root):
                 continue
             if entry.is_dir(follow_symlinks=False):
                 pending.append(child)
+
+
+def _validate_civilization_file(relative, data, manifest, definition, source):
+    entry = PurePosixPath(manifest["payload"]["entry"])
+    definition_path = PurePosixPath(manifest["content"]["definition"])
+    if relative == entry:
+        validate_lua_source(data, source)
+    elif relative == definition_path:
+        validate_civilization_definition(data, source)
+    elif relative in {PurePosixPath(name) for name in CIVILIZATION_IMAGE_FILES}:
+        validate_civilization_dds(
+            data, source, large=CIVILIZATION_IMAGE_FILES[relative.name][0]
+        )
+    elif relative == PurePosixPath(CIVILIZATION_SMALL_IMAGE):
+        validate_civilization_dds(data, source)
+    elif (
+        relative.name in CIVILIZATION_MUSIC_FILES
+        or relative in _civilization_voice_paths(definition)
+    ):
+        validate_mpeg_layer3(data, source)
+    elif relative == CONTENT_ARCHIVE:
+        if len(data) > mod_content.MAX_ARCHIVE_BYTES:
+            raise RuntimeError(
+                f"{source}: archive of {len(data)} bytes exceeds "
+                f"{mod_content.MAX_ARCHIVE_BYTES} bytes"
+            )
+        mod_content.parse_fpk(data, source)
+
+
+def validate_civilization_tree(mod_dir, manifest=None, source_dir=None):
+    """Validate a civilization source tree or an assembled runtime tree."""
+    mod_dir = Path(mod_dir)
+    if not mod_dir.is_dir() or _is_reparse_point(mod_dir):
+        raise RuntimeError(f"civilization package directory is missing: {mod_dir}")
+    linked = next(_reparse_points(mod_dir), None)
+    if linked is not None:
+        raise RuntimeError(f"reparse point in civilization package: {linked}")
+    manifest_path = mod_dir / "mod.toml"
+    actual_manifest = load_civilization_manifest(manifest_path, mod_dir.name)
+    if manifest is not None and actual_manifest != manifest:
+        raise RuntimeError(f"civilization manifest differs from source: {mod_dir}")
+    manifest = actual_manifest
+    definition_path = mod_dir / manifest["content"]["definition"]
+    if _is_reparse_point(definition_path) or not definition_path.is_file():
+        raise RuntimeError(f"civilization definition is missing: {definition_path}")
+    definition = validate_civilization_definition(
+        definition_path.read_bytes(), definition_path
+    )
+    required = _civilization_required_paths(manifest, definition)
+    files = []
+    for path in sorted(mod_dir.rglob("*")):
+        relative = PurePosixPath(path.relative_to(mod_dir).as_posix())
+        if _is_reparse_point(path):
+            raise RuntimeError(f"reparse point in civilization package: {relative}")
+        if path.is_dir():
+            if relative not in {
+                PurePosixPath("content"),
+                PurePosixPath("voice"),
+            }:
+                raise RuntimeError(
+                    f"unsupported directory in civilization package: {relative}"
+                )
+            continue
+        if not path.is_file():
+            raise RuntimeError(f"non-regular civilization package entry: {relative}")
+        allowed = relative in required
+        if relative.name in CIVILIZATION_MUSIC_FILES and len(relative.parts) == 1:
+            allowed = True
+        if relative == CONTENT_ARCHIVE:
+            allowed = True
+        if not allowed:
+            raise RuntimeError(f"unsupported civilization package entry: {relative}")
+        data = path.read_bytes()
+        if relative == PurePosixPath("mod.toml"):
+            try:
+                data.decode("ascii")
+            except UnicodeDecodeError as error:
+                raise RuntimeError(f"{path}: manifest must be ASCII") from error
+        _validate_civilization_file(relative, data, manifest, definition, path)
+        if source_dir is not None:
+            source = Path(source_dir) / relative
+            if not source.is_file() or source.read_bytes() != data:
+                raise RuntimeError(
+                    f"{path}: assembled file differs from source package"
+                )
+        files.append((relative, path))
+    missing = sorted(required - {relative for relative, _ in files})
+    if missing:
+        raise RuntimeError(f"civilization package lacks {missing[0]}: {mod_dir}")
+    if PurePosixPath("music_short.mp3") in {
+        relative for relative, _ in files
+    } and PurePosixPath("music.mp3") not in {relative for relative, _ in files}:
+        raise RuntimeError("civilization package has music_short.mp3 without music.mp3")
+    voice_paths = {
+        relative for relative, _ in files if relative.parts[:1] == ("voice",)
+    }
+    if voice_paths != _civilization_voice_paths(definition):
+        raise RuntimeError(
+            "civilization package voice files do not match civilization.toml"
+        )
+    content_paths = {
+        relative for relative, _ in files if relative.parts[:1] == ("content",)
+    }
+    if content_paths and content_paths != {CONTENT_ARCHIVE}:
+        raise RuntimeError("civilization content must contain only content/dlc.fpk")
+    return files
 
 
 def _remove_generated_directory(path, generated_root, *, base=None):
@@ -384,6 +800,24 @@ def assemble_lua_mod(root, package_id):
         archive.parent.mkdir()
         archive.write_bytes(mod_content.build_archive(content_dir))
     validate_runtime_tree(destination, mod, source_dir=source_dir)
+
+
+def assemble_civilization(root, package_id):
+    source_dir = root / CIVILIZATIONS_DIRECTORY / package_id
+    if _is_reparse_point(source_dir):
+        raise RuntimeError(f"reparse point in civilization package: {source_dir}")
+    linked = next(_reparse_points(source_dir), None)
+    if linked is not None:
+        raise RuntimeError(f"reparse point in civilization package: {linked}")
+    manifest = load_civilization_manifest(source_dir / "mod.toml", package_id)
+    files = validate_civilization_tree(source_dir, manifest)
+    destination = root / "out" / "mods" / package_id
+    _remove_generated_directory(destination, root / "out" / "mods", base=root)
+    for relative, source in files:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    validate_civilization_tree(destination, manifest, source_dir=source_dir)
 
 
 def _validate_runtime_relative(path):
@@ -485,6 +919,21 @@ def package_mod(root, package_id):
     print(f"Packaged {archive}")
 
 
+def package_civilization(root, package_id):
+    package_dir = root / "out" / "pkg" / "mods"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    source_dir = root / CIVILIZATIONS_DIRECTORY / package_id
+    mod_dir = root / "out" / "mods" / package_id
+    manifest = load_civilization_manifest(mod_dir / "mod.toml", package_id)
+    files = validate_civilization_tree(mod_dir, manifest, source_dir=source_dir)
+    archive = package_dir / f"{package_id}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+        for relative, path in files:
+            archive_path = PurePosixPath("mods") / package_id / relative
+            output.write(path, archive_path.as_posix())
+    print(f"Packaged {archive}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod", action="append", dest="mods", metavar="ID")
@@ -494,7 +943,15 @@ def main():
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    available = discover_mods(root / "mods")
+    mods = discover_mods(root / "mods")
+    civilizations = discover_civilizations(root / CIVILIZATIONS_DIRECTORY)
+    duplicate_ids = sorted(set(mods) & set(civilizations))
+    if duplicate_ids:
+        raise RuntimeError(
+            "package ID is declared by both mods and civilizations: "
+            + ", ".join(duplicate_ids)
+        )
+    available = sorted((*mods, *civilizations))
     if args.list:
         for name in available:
             print(name)
@@ -505,15 +962,21 @@ def main():
     if unknown:
         raise RuntimeError(f"unknown mod(s): {', '.join(unknown)}")
     if not selected:
-        print("No mods found under mods/.")
+        print("No packages found under mods/ or civilizations/.")
         return
 
     for name in selected:
-        assemble_lua_mod(root, name)
+        if name in mods:
+            assemble_lua_mod(root, name)
+        else:
+            assemble_civilization(root, name)
 
     for name in selected:
-        package_mod(root, name)
-    print(f"Built {len(selected)} mod(s): {', '.join(selected)}")
+        if name in mods:
+            package_mod(root, name)
+        else:
+            package_civilization(root, name)
+    print(f"Built {len(selected)} package(s): {', '.join(selected)}")
 
 
 if __name__ == "__main__":

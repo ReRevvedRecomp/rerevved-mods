@@ -769,13 +769,14 @@ class PackagingTests(unittest.TestCase):
             ("selected", ["--mod", "z-mod"], ["a-mod", "z-mod"], ["z-mod"], None),
             ("list", ["--list"], ["a-mod", "z-mod"], [], "a-mod\nz-mod\n"),
             ("unknown", ["--mod", "missing"], ["a-mod", "z-mod"], [], None),
-            ("empty", [], [], [], "No mods found under mods/.\n"),
+            ("empty", [], [], [], "No packages found under mods/ or civilizations/.\n"),
         )
         for label, arguments, available, selected, output in cases:
             with (
                 self.subTest(case=label),
                 mock.patch.object(sys, "argv", ["build_mods.py", *arguments]),
                 mock.patch("build_mods.discover_mods", return_value=available),
+                mock.patch("build_mods.discover_civilizations", return_value=[]),
                 mock.patch("build_mods.assemble_lua_mod") as assemble,
                 mock.patch("build_mods.package_mod") as package,
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
@@ -840,7 +841,12 @@ class PackagingTests(unittest.TestCase):
             sdk_path = root / "rexglue-sdk.lock.json"
             title_path = root / "rerevved-api.lock.json"
             title_path.write_text(json.dumps(title), encoding="ascii")
-            for version in ("0.5.0.gaaaaaaa", "0.5.0", "0.5.0.1"):
+            for version in (
+                "0.5.0.gaaaaaaa",
+                "0.5.0.gaaaaaaaa",
+                "0.5.0",
+                "0.5.0.1",
+            ):
                 with self.subTest(version=version):
                     sdk["version"] = version
                     sdk_path.write_text(json.dumps(sdk), encoding="ascii")

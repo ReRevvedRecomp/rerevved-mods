@@ -26,7 +26,8 @@ These installation commands can download tools. Neither Lua `check` nor
 
 ## Build packages
 
-List package IDs without generating output:
+List package IDs without generating output. This includes Lua packages under
+`mods/<id>/` and custom civilizations under `civilizations/<id>/`:
 
 ```text
 python tools/build_mods.py --list
@@ -38,6 +39,7 @@ Assemble all packages, or select IDs with repeated `--mod` options:
 python tools/build_mods.py
 python tools/build_mods.py --mod hills-production
 python tools/build_mods.py --mod founding-militia --mod chinese-library-gold
+python tools/build_mods.py --mod canada
 ```
 
 Every selected package produces both:
@@ -46,6 +48,11 @@ Every selected package produces both:
   allowed optional files, and `content/dlc.fpk` when the mod has
   [content sources](making-mods.md#content-sources).
 - `out/pkg/mods/<id>.zip`, rooted at `mods/<id>/` for installation.
+
+Custom civilizations keep their source files under `civilizations/<id>/`, but
+use the same runtime and archive roots as Lua mods. Their prebuilt
+`content/dlc.fpk` is validated and copied byte-for-byte; the builder does not
+rebuild it from 3D or other retail-derived source files.
 
 Assembly recreates each selected generated `out/mods/<id>/` folder.
 Keep edits in `mods/<id>/`, not the generated tree. The
@@ -69,10 +76,11 @@ python tools/verify.py
 ```
 
 `verify.py` includes those formatter, lint, and unit-test checks. It also
-validates manifests and lock declarations, checks public-file hygiene and
-`git diff --check`, builds all Lua mods and any asset packs, and checks the
-resulting archives. It writes generated package output; it is not a read-only
-check. The unit tests also exercise assembly and packaging in temporary trees.
+validates Lua and custom-civilization manifests, lock declarations, public-file
+hygiene and `git diff --check`, builds all packages and any asset packs, and
+checks the resulting archives. It writes generated package output; it is not a
+read-only check. The unit tests also exercise assembly and packaging in
+temporary trees.
 
 On a host without a pinned CodeFormat asset, use:
 
