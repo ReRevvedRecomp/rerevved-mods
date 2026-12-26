@@ -2,7 +2,9 @@
 
 Every title release includes the thirteen packages below, disabled by default.
 The title's [mods guide](https://github.com/ReRevvedRecomp/rerevved/blob/main/docs/mods.md) covers enabling them. Each
-package has a manifest and a single Lua declaration under `mods/<id>/`.
+Each Lua package has a manifest and a single declaration under `mods/<id>/`.
+Custom civilization packages use the same installation roots but keep their
+source under `civilizations/<id>/`; see [Making mods](making-mods.md#custom-civilizations).
 
 ## Bundled packages
 
@@ -23,6 +25,11 @@ package has a manifest and a single Lua declaration under `mods/<id>/`.
 | Stonehenge Religion | `stonehenge-religion` | Newly completing Stonehenge grants Religion if the owner does not already have it, without replacing native Culture. |
 
 ## Editable values
+
+Canada is the `canada` custom civilization package. Its definition describes
+the Canadian cities, leader, portraits, greeting audio, and ability text;
+`rules.lua` owns the gameplay rules. Edit the definition and rules together,
+then build and verify the package before installing it.
 
 Edit the local values in `mods/<id>/main.lua`, not generated output, then
 [build the package](development.md#build-packages) and install it as a

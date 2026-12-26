@@ -152,7 +152,7 @@ def _binary_path() -> Path:
 
 def _tracked_lua() -> list[str]:
     result = subprocess.run(
-        ["git", "ls-files", "-z", "--", "mods/*/*.lua"],
+        ["git", "ls-files", "-z", "--", "mods/*/*.lua", "civilizations/*/*.lua"],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -169,7 +169,11 @@ def _tracked_lua() -> list[str]:
     selected = []
     for relative in tracked:
         parts = Path(relative).parts
-        if len(parts) != 3 or parts[0] != "mods" or parts[1] == "common":
+        if (
+            len(parts) != 3
+            or parts[0] not in {"mods", "civilizations"}
+            or parts[1] == "common"
+        ):
             continue
         source = ROOT / Path(relative)
         if not source.is_file():

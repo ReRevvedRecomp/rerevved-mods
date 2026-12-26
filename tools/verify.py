@@ -13,12 +13,22 @@ from pathlib import Path, PurePosixPath
 
 import mod_content
 from build_mods import (
+    CIVILIZATION_MUSIC_FILES,
+    CIVILIZATIONS_DIRECTORY,
     CONTENT_ARCHIVE,
     LUA_SOURCE_LIMIT,
+    _civilization_required_paths,
+    _civilization_voice_paths,
+    _validate_civilization_file,
     _validate_lua_relative,
+    discover_civilizations,
     discover_mods,
+    load_civilization_manifest,
     load_manifest,
+    parse_civilization_manifest_data,
     parse_manifest_data,
+    validate_civilization_definition,
+    validate_civilization_tree,
     validate_lua_binary_header,
     validate_lua_source,
 )
@@ -97,11 +107,11 @@ def verify_locks(root):
     title = load_lock(
         root / "rerevved-api.lock.json", "https://github.com/ReRevvedRecomp/rerevved"
     )
-    expected_suffix = f".g{sdk['commit'][:7]}"
+    expected_suffixes = {f".g{sdk['commit'][:length]}" for length in (7, 8)}
     version = sdk.get("version", "")
     # Untagged builds carry the commit suffix; a tagged release is a plain version.
     if not (
-        version.endswith(expected_suffix)
+        any(version.endswith(suffix) for suffix in expected_suffixes)
         or re.fullmatch(r"\d+\.\d+\.\d+(\.\d+)?", version)
     ):
         raise RuntimeError(
@@ -128,6 +138,11 @@ def verify_manifests(root):
     if not mods:
         raise RuntimeError("no mods found under mods/")
     return mods
+
+
+def verify_civilization_manifests(root):
+    """Validate civilization manifests and source trees."""
+    return discover_civilizations(root / CIVILIZATIONS_DIRECTORY)
 
 
 def verify_title_checkout(title_dir, title_lock):
@@ -241,13 +256,143 @@ def verify_package_archive(archive, package_id, source_mod, source_dir=None):
             mod_content.check_icon_keys(content_dir, script_data, entry)
 
 
-def verify_packages(root, mods):
+def verify_civilization_archive(archive, package_id, source_mod, source_dir=None):
+    """Check a civilization package archive and its source files."""
+    source_files = None
+    if source_dir is not None:
+        source_files = validate_civilization_tree(source_dir, source_mod)
+    with zipfile.ZipFile(archive) as package:
+        entries = package.infolist()
+        seen = set()
+        root = PurePosixPath("mods") / package_id
+        manifest_entry = root / "mod.toml"
+        for info in entries:
+            if info.filename in seen:
+                raise RuntimeError(f"duplicate package entry: {info.filename}")
+            seen.add(info.filename)
+            mode = info.external_attr >> 16
+            if info.is_dir() or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+                raise RuntimeError(f"non-regular package entry: {info.filename}")
+            path = _zip_entry_path(archive, info.filename)
+            if path.parts[:2] != ("mods", package_id):
+                raise RuntimeError(
+                    f"package entry is not rooted at mods/{package_id}/: {info.filename}"
+                )
+        if manifest_entry.as_posix() not in seen:
+            raise RuntimeError(f"package has no manifest: {archive.name}")
+        try:
+            manifest = tomllib.loads(
+                package.read(manifest_entry.as_posix()).decode("ascii")
+            )
+        except (UnicodeError, tomllib.TOMLDecodeError) as error:
+            raise RuntimeError(
+                f"invalid package manifest in {archive.name}: {error}"
+            ) from error
+        parsed = parse_civilization_manifest_data(
+            manifest, f"{archive.name}:{manifest_entry}", package_id
+        )
+        if parsed != source_mod:
+            raise RuntimeError(
+                f"package manifest differs from source manifest: {archive.name}"
+            )
+        definition_path = PurePosixPath(parsed["content"]["definition"])
+        definition_entry = (root / definition_path).as_posix()
+        if definition_entry not in seen:
+            raise RuntimeError(
+                f"package has no civilization definition: {archive.name}"
+            )
+        definition = validate_civilization_definition(
+            package.read(definition_entry), definition_entry
+        )
+        required = _civilization_required_paths(parsed, definition)
+        for info in entries:
+            path = _zip_entry_path(archive, info.filename)
+            relative = PurePosixPath(*path.parts[len(root.parts) :])
+            allowed = relative in required
+            if relative.name in CIVILIZATION_MUSIC_FILES and len(relative.parts) == 1:
+                allowed = True
+            if relative == CONTENT_ARCHIVE:
+                allowed = True
+            if not allowed:
+                raise RuntimeError(
+                    f"unsupported civilization package entry: {relative}"
+                )
+            data = package.read(info)
+            _validate_civilization_file(
+                relative, data, parsed, definition, info.filename
+            )
+        missing = sorted(
+            required
+            - {
+                PurePosixPath(
+                    *_zip_entry_path(archive, info.filename).parts[len(root.parts) :]
+                )
+                for info in entries
+            }
+        )
+        if missing:
+            raise RuntimeError(f"civilization package lacks {missing[0]}: {archive}")
+        relative_entries = {
+            PurePosixPath(
+                *_zip_entry_path(archive, info.filename).parts[len(root.parts) :]
+            )
+            for info in entries
+        }
+        if (
+            PurePosixPath("music_short.mp3") in relative_entries
+            and PurePosixPath("music.mp3") not in relative_entries
+        ):
+            raise RuntimeError(
+                "civilization package has music_short.mp3 without music.mp3"
+            )
+        if {
+            relative
+            for relative in relative_entries
+            if relative.parts[:1] == ("voice",)
+        } != _civilization_voice_paths(definition):
+            raise RuntimeError(
+                "civilization package voice files do not match civilization.toml"
+            )
+        content_paths = {
+            relative
+            for relative in relative_entries
+            if relative.parts[:1] == ("content",)
+        }
+        if content_paths and content_paths != {CONTENT_ARCHIVE}:
+            raise RuntimeError("civilization content must contain only content/dlc.fpk")
+        if source_files is not None:
+            source_map = {relative: path for relative, path in source_files}
+            if relative_entries != set(source_map):
+                raise RuntimeError(
+                    f"package file set differs from source package: {archive.name}"
+                )
+            for relative, source in source_map.items():
+                if package.read((root / relative).as_posix()) != source.read_bytes():
+                    raise RuntimeError(
+                        f"package file differs from source package: {archive.name}:{relative}"
+                    )
+
+
+def verify_packages(root, mods, civilizations=()):
     for name in mods:
         archive = root / "out" / "pkg" / "mods" / f"{name}.zip"
         if not archive.is_file():
             raise RuntimeError(f"missing package: {archive}")
         source_mod = load_manifest(root / "mods" / name / "mod.toml", name)
         verify_package_archive(archive, name, source_mod, root / "mods" / name)
+    for name in civilizations:
+        archive = root / "out" / "pkg" / "mods" / f"{name}.zip"
+        if not archive.is_file():
+            raise RuntimeError(f"missing package: {archive}")
+        source_mod = load_civilization_manifest(
+            root / CIVILIZATIONS_DIRECTORY / name / "mod.toml", name
+        )
+        verify_civilization_archive(
+            archive,
+            name,
+            source_mod,
+            root / CIVILIZATIONS_DIRECTORY / name,
+        )
 
 
 def main():
@@ -265,6 +410,7 @@ def main():
     sdk_lock, title_lock = verify_locks(root)
     verify_public_tree(root, files)
     mods = verify_manifests(root)
+    civilizations = verify_civilization_manifests(root)
     asset_packs = verify_asset_packs(root)
     map_packs = verify_map_packs(root)
     if args.skip_lua_format:
@@ -278,7 +424,7 @@ def main():
     if args.title_dir:
         verify_title_checkout(args.title_dir.resolve(), title_lock)
     run([sys.executable, str(root / "tools" / "build_mods.py")], root)
-    verify_packages(root, mods)
+    verify_packages(root, mods, civilizations)
     run(
         [
             sys.executable,
@@ -288,10 +434,15 @@ def main():
         root,
     )
     verify_asset_packs(root, check_packages=True)
-    print("Package inventory: " + ", ".join(f"{name} (lua)" for name in mods))
+    inventory = [
+        *(f"{name} (lua)" for name in mods),
+        *(f"{name} (civilization)" for name in civilizations),
+    ]
+    print("Package inventory: " + ", ".join(inventory))
 
     print(
-        f"Verified {len(mods)} mod(s), {len(asset_packs)} asset pack(s) and "
+        f"Verified {len(mods) + len(civilizations)} package(s), "
+        f"{len(asset_packs)} asset pack(s) and "
         f"{len(map_packs)} map pack(s) with recorded SDK {sdk_lock['version']}."
     )
 

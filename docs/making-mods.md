@@ -173,6 +173,46 @@ The packaged `dlc.fpk` must equal the archive rebuilt from the sources.
 Commit only art you created or have the right to distribute under this
 repository's license; never retail game files or art derived from them.
 
+## Custom civilizations
+
+Custom civilizations are packages under `civilizations/<id>/`. The directory
+name and `[mod].id` must match. They use the same manifest version and Lua
+payload as other packages, plus a `[content]` table that names a definition:
+
+```toml
+[content]
+kind = "civilization"
+definition = "civilization.toml"
+
+[payload]
+kind = "lua"
+entry = "rules.lua"
+api = "rerevved.rules"
+api_version = 1
+requires = ["civilization_terrain_yield"]
+```
+
+The source directory contains `mod.toml`, the declared definition, `rules.lua`,
+`icon.dds`, `leader.dds`, and `leader_large.dds`. The three images are
+uncompressed A8R8G8B8 DDS files: the first two are 128 x 128, and the large
+portrait is 348 pixels high and at most 512 pixels wide. A definition that
+opts into the win achievement also includes the exact 128 x 128
+`achievement_win.dds` file. Use the title's
+[custom civilization contract](https://github.com/ReRevvedRecomp/rerevved/blob/main/docs/modding-api.md#civilization-bonus-rules)
+for definition fields and rule selectors.
+
+`music.mp3` and `music_short.mp3` are optional greeting files; a short greeting
+requires the first greeting. They must be complete MPEG Layer 3 frame streams
+of at most 71136 bytes. A definition with a `[voice]` table declares `stem`,
+`code`, and distinct numeric `entries` from 1 through 9999 (at most 20); each
+entry must have a matching `voice/<stem><entry>.mp3` file. Voice codes use at
+most 15 uppercase ASCII letters or digits.
+
+The optional `content/dlc.fpk` is a complete prebuilt FPK archive. The builder
+checks its structure and size, then copies it unchanged. It does not generate
+or rewrite GR2, DDS, voice, or other runtime assets. The runtime tree and ZIP
+are still written to `out/mods/<id>/` and `out/pkg/mods/<id>.zip`.
+
 ## Nation Select Text
 
 A `nation_select_text` rule replaces a complete civilization information line,

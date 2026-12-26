@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-Lua mods for ReRevved.
+Lua mods and custom civilizations for ReRevved.
 </p>
 
 <p align="center">
